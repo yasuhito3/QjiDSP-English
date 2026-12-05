@@ -244,6 +244,30 @@ To test just the Loopback → DAC path on its own:
 speaker-test -D hw:CARD=Loopback,DEV=0 -c 2 -r 48000 -F S32_LE
 ```
 
+**If AirPlay connects and shows the cover art, but there is no sound**
+
+The firewall (`ufw`) may be blocking AirPlay audio. The connection and cover art travel over TCP (port 5000), but the audio itself arrives over UDP (ports 6000–6011). iPhones and Macs often send audio over an **IPv6 link-local address (`fe80::`)**, so allowing IPv4 alone is not enough.
+
+When AirPlay starts, Qji checks whether `ufw` is active and, if any rule is missing, prints the commands to run (it does not change your settings). Run the commands it shows. To set it up manually (change `192.168.0.0/16` to match your own network):
+
+```bash
+sudo ufw allow from 192.168.0.0/16 to any port 5000 proto tcp
+sudo ufw allow from 192.168.0.0/16 to any port 6000:6011 proto udp
+sudo ufw allow from fe80::/10 to any port 5000 proto tcp
+sudo ufw allow from fe80::/10 to any port 6000:6011 proto udp
+```
+
+`fe80::/10` covers only your local network segment (it does not cross a router). If you have disabled IPv6, the last two lines are not needed. If the receiver "Qji" does not appear on your iPhone / Mac, also try `sudo ufw allow 5353/udp`.
+
+To check whether packets are being blocked, try playing over AirPlay and then run the commands below. If lines with `PROTO=UDP` and `DPT=6001`–`6011` appear, that is the cause.
+
+```bash
+sudo ufw logging on
+sudo journalctl -k --since "10 min ago" | grep "UFW BLOCK" | grep "PROTO=UDP"
+```
+
+If you do not want to see the notice, type `s` at its prompt (this creates `~/.config/qji_ufw_airplay_notice_off`; delete that file to see the notice again).
+
 **If YouTube Music won't play** (a `403` error, tracks ending immediately, etc.)
 
 Because of changes on YouTube's side, playback stops working if `yt-dlp` is out of date. First, update `yt-dlp`:

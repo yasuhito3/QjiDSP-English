@@ -5541,6 +5541,156 @@ def _stop_shairport_all():
     time.sleep(1.5)   # ポート 5000 の解放を待つ
 
 
+# ── AirPlay 用ファイアウォール(ufw)の案内 ────────────────────────────────
+# ufw が有効だと、AirPlay の接続・ジャケット(TCP 5000)は通るのに、音そのもの(UDP 6000〜6011)が
+# 遮断されて無音になることがある。iPhone/Mac は音を IPv6 リンクローカル(fe80::)で送ることが多く、
+# IPv4 だけ許可していても落ちる。起動時に ufw を調べ、足りないルールを案内する(設定は変更しない)。
+_FW_LANG = 'en'    # 日本語版は 'ja' / 英語版(qji_en.py)は 'en'
+_FW_OFF_MARK = os.path.expanduser('~/.config/qji_ufw_airplay_notice_off')
+
+
+def _ufw_is_active():
+    """ufw が有効なら True。ufw が無い・無効なら False(root 権限は不要)"""
+    enabled = None
+    try:
+        with open('/etc/ufw/ufw.conf', 'r') as _f:
+            for _ln in _f:
+                _s = _ln.strip()
+                if _s.startswith('ENABLED='):
+                    enabled = _s.split('=', 1)[1].strip().strip('"\'').lower() == 'yes'
+    except OSError:
+        pass
+    if enabled is False:
+        return False
+    try:
+        return subprocess.run(['systemctl', 'is-active', '--quiet', 'ufw'],
+                              capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def _ufw_lan_networks():
+    """このPCのLAN(IPv4)のネットワークを返す。例: ['192.168.11.0/24']。docker/仮想ブリッジ等は除く"""
+    import ipaddress
+    nets = []
+    try:
+        out = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'scope', 'global'],
+                             capture_output=True, text=True, timeout=5).stdout
+        for _ln in out.splitlines():
+            _m = re.match(r'^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+/\d+)', _ln)
+            if not _m or _m.group(1).startswith(('docker', 'br-', 'veth', 'virbr', 'lxc', 'tailscale', 'tun', 'wg')):
+                continue
+            _n = str(ipaddress.ip_interface(_m.group(2)).network)
+            if _n not in nets:
+                nets.append(_n)
+    except Exception:
+        pass
+    return nets
+
+
+def _ufw_read_status():
+    """`ufw status` の出力を返す。読めなければ None(root でなく、パスワード無しの sudo も使えない場合)"""
+    cmds = [['ufw', 'status']] if os.geteuid() == 0 else [['sudo', '-n', 'ufw', 'status']]
+    for _c in cmds:
+        try:
+            _r = subprocess.run(_c, capture_output=True, text=True, timeout=8, env=dict(os.environ, LC_ALL='C'))
+            if _r.returncode == 0 and _r.stdout.strip():
+                return _r.stdout
+        except Exception:
+            pass
+    return None
+
+
+def _ufw_parse_rules(text):
+    """`ufw status` の ALLOW 行を [(proto, lo, hi, from, v6)] に直す。proto は ''(両方)/'tcp'/'udp'。To が Anywhere なら全ポート"""
+    rules = []
+    for _ln in text.splitlines():
+        _m = re.match(r'^(\S+)(?:\s+\(v6\))?\s+ALLOW(?:\s+IN)?\s+(.*?)\s*$', _ln.strip())
+        if not _m:
+            continue
+        _to, _frm = _m.group(1), _m.group(2)
+        _toks = _frm.split()
+        _src = _toks[0] if _toks else 'Anywhere'
+        _v6 = ('(v6)' in _ln) or (':' in _src)
+        if _to == 'Anywhere':
+            rules.append(('', 1, 65535, _src, _v6))
+            continue
+        _spec, _, _proto = _to.partition('/')
+        if _proto not in ('', 'tcp', 'udp'):
+            continue
+        for _part in _spec.split(','):
+            _a, _, _b = _part.partition(':')
+            if _a.isdigit() and (_b == '' or _b.isdigit()):
+                rules.append((_proto, int(_a), int(_b or _a), _src, _v6))
+    return rules
+
+
+def _ufw_covers(rules, proto, lo, hi, net):
+    """proto/ポート lo〜hi を、送信元 net(例 '192.168.11.0/24' / 'fe80::/10')から受け付けるルールがあるか"""
+    import ipaddress
+    want = ipaddress.ip_network(net, strict=False)
+    for _p, _lo, _hi, _src, _v6 in rules:
+        if _p not in ('', proto) or not (_lo <= lo and hi <= _hi):
+            continue
+        if _v6 != (want.version == 6):
+            continue
+        if _src == 'Anywhere':
+            return True
+        try:
+            if ipaddress.ip_network(_src, strict=False).overlaps(want):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _airplay_firewall_notice():
+    """AirPlay 起動前に、ufw が有効で、必要なルールが足りない(または確認できない)ときだけ案内を出す。
+    ルールは変更しない。「今後表示しない」を選ぶと ~/.config/qji_ufw_airplay_notice_off を作る。"""
+    try:
+        if os.path.exists(_FW_OFF_MARK) or not _ufw_is_active():
+            return
+        lan = _ufw_lan_networks() or ['192.168.0.0/16']
+        need = []     # (送信元, proto, コマンド用ポート, 確認用lo, 確認用hi)。UDPは shairport-sync の実際の範囲 6001〜6011 を確認し、案内は 6000:6011
+        for _n in lan + ['fe80::/10']:
+            need.append((_n, 'tcp', '5000', 5000, 5000))
+            need.append((_n, 'udp', '6000:6011', 6001, 6011))
+        status = _ufw_read_status()
+        verified = status is not None
+        if verified:
+            rules = _ufw_parse_rules(status)
+            need = [x for x in need if not _ufw_covers(rules, x[1], x[3], x[4], x[0])]
+            if not need:
+                return          # 必要なルールはそろっている
+        cmds = [f'sudo ufw allow from {n} to any port {ports} proto {pr}' for n, pr, ports, _lo, _hi in need]
+        ja = _FW_LANG == 'ja'
+        print()
+        print('⚠️  ' + ('ファイアウォール(ufw)が有効です。AirPlay の音(UDP)が遮断されると、接続とジャケットは出るのに無音になります。'
+                          if ja else 'The firewall (ufw) is active. If AirPlay audio (UDP) is blocked, the connection and cover art work but there is no sound.'))
+        if verified:
+            print('   ' + ('次のルールが足りません。ターミナルで実行してください(同じLAN内だけを許可します):'
+                            if ja else 'These rules are missing. Run them in a terminal (they allow your local network only):'))
+        else:
+            print('   ' + ('ルールを自動で確認できませんでした。未設定なら、ターミナルで実行してください(同じLAN内だけを許可します):'
+                            if ja else 'Could not check the rules automatically. If not set yet, run these in a terminal (local network only):'))
+        for _c in cmds:
+            print('     ' + _c)
+        print('   ' + ('※ fe80::/10 は IPv6 のLAN内です。iPhone/Mac は音をこちらで送ることが多く、これが無いと無音になります(IPv6 を無効にしている場合は不要)。'
+                        if ja else '* fe80::/10 is your IPv6 local network. iPhone/Mac often send audio over it; without this rule you get silence (not needed if IPv6 is disabled).'))
+        print('   ' + ('機器が見つからないときは `sudo ufw allow 5353/udp` も試してください。'
+                        if ja else 'If the receiver is not found, also try `sudo ufw allow 5353/udp`.'))
+        try:
+            _ans = input('   ' + ('[Enter] 続行 / [s] 設定済みなので今後この案内を表示しない: '
+                                  if ja else '[Enter] continue / [s] already configured, do not show this again: ')).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            _ans = ''
+        if _ans == 's':
+            os.makedirs(os.path.dirname(_FW_OFF_MARK), exist_ok=True)
+            open(_FW_OFF_MARK, 'w').close()
+    except Exception as _e:      # 案内の失敗で AirPlay を止めない
+        _airplay_log(f'firewall notice error: {_e}')
+
+
 def play_airplay_stream():
     """
     shairport-sync (ALSA loopback) → ffmpeg (Musikverein 等フィルター) → aplay
@@ -5567,6 +5717,9 @@ def play_airplay_stream():
         print('   sudo systemctl start avahi-daemon')
         if input('   Continue anyway? [y/N]: ').strip().lower() != 'y':
             return
+
+    # ── ファイアウォール(ufw)の案内(有効で、必要なルールが足りない/確認できないときだけ) ──
+    _airplay_firewall_notice()
 
     # ── ALSA ループバック確認 ─────────────────────────────────────────────
     loopback_card = _find_loopback_card()
