@@ -4,13 +4,17 @@ A hi-fi music playback system for Linux. In addition to local file playback, it 
 
 > Developed and refined for daily use in a personal hi-fi setup (Mark Levinson amplifier, Amanero Combo384 USB DAC, etc.).
 
-> ⚠️ **Prerequisite**: This repository (the QjiDSP extension) assumes **the [base Qji app](https://github.com/yasuhito3/Qji-Network-Audio-Player) is already installed**.
-> If you haven't installed it yet, please set that up first, following its own install instructions, before running this repository's installer.
+> 📌 **Please read this first**: This repository's installer alone installs the whole of Qji, base app included. You do not need to install the original Qji first. **If you install the original Qji afterwards, it may put an older `qji.py` back.** If that happens, simply run this repository's installer again (the older files are backed up automatically).
+
+> 💡 **Before you start**: To play local music files, first install the [base Qji app](https://github.com/yasuhito3/Qji-Network-Audio-Player) and build your music library with "Build Music Library" (then run this repository's installer).
+>
+> This repository's installer alone is enough to start Qji. Without a music library you can use **radio, Qobuz, SoundCloud, YouTube Music, AirPlay and DLNA** as they are (only local-file playback is unavailable).
 
 ---
 
 ## Features
 
+- **QjiDSP Control (GUI)**: launch it from the desktop icon and operate source selection, sound-field switching, the filter and the volume with buttons (it can be used together with the terminal keys). See [QjiDSP Control (GUI)](#qjidsp-control-gui)
 - **Local playback**: browse by album art, folder playback, search by composer / performer / conductor / genre / mood
 - **Streaming**: Qobuz (Hi-Res), SoundCloud (fetched directly through the SoundCloud API), YouTube Music (`yt-dlp` + `ytmusicapi`)
 - **3D spatial audio extension (QjiDSP)**: a DSP pipeline through a virtual sound card (ALSA Loopback) powered by CamillaDSP, with eight soundfields:
@@ -23,7 +27,7 @@ A hi-fi music playback system for Linux. In addition to local file playback, it 
   7. Harmonic Hall mode — hall based on Harmonics mode (v5). Not muffled and easy to listen to, with wobble and volume-link
   8. Tangible Hall — hall based on Harmonics mode (v5). Denser reverb with a strong sense of physical presence, with wobble and volume-link
 - **Sound-field presets (the `e` key during playback)**: adjust "violin beautifully", "vocal forward", "wider / closer", "wobble", "volume-link" and more on the spot, without stopping the music. Per-track / per-album memory is supported (local playback and Qobuz)
-- **Sonia Intelligence (SI)**: automatically adjusts EQ based on the genre currently playing
+- **Sonia Intelligence (SI)**: automatically adjusts EQ based on the genre currently playing. It is also used for hall (acoustic space) selection (the `h` key) and acoustic presets (the `x` key) (the `sonia_intelligence/` folder is bundled)
 - **Auto De-Clip**: detects distortion in real time via ffmpeg's astats/ametadata filters and auto-adjusts gain
 - **USB output digital-noise mitigation (USB-Noise-Guard)**: disables USB autosuspend and grants real-time priority. It is applied automatically at startup, and during playback the `u` / `k` / `j` / `m` keys let you toggle it for A/B listening (needs `usb_noise_guard.py`)
 - **Seamless cover art**: during folder playback and consecutive Qobuz playback, the cover-art screen is not closed between tracks, so the desktop never flashes into view
@@ -39,21 +43,33 @@ A hi-fi music playback system for Linux. In addition to local file playback, it 
 - Python 3.10+
 - ALSA (uses the `snd-aloop` kernel module)
 - ffmpeg
+- python3-tk and Pillow (for QjiDSP Control; the installer installs them)
 - (Recommended) a USB DAC or similar audio interface. A DAC that supports 48kHz is recommended when using QjiDSP.
 
 ---
 
 ## Installation
 
-### 0. Prerequisite: install the base Qji app (if not already installed)
+### 0. Install the base Qji app (if you want to play local music)
 
-This repository does not work on its own. If you haven't installed the base app yet, do that first.
+To play local music files, first install the base Qji app and run "Build Music Library". A library (database) is required.
+**The order is: base Qji app -> Build Music Library -> this repository's installer.** The base app's installer may replace files in the same place, so run this repository's installer last (if you already did, just run it again to get back to 2.0.0).
 
 ```bash
 git clone https://github.com/yasuhito3/Qji-Network-Audio-Player.git
 cd Qji-Network-Audio-Player
 # follow the base Qji app's own install instructions
 ```
+
+**If you use only this repository's installer** (no base Qji app and no music library):
+
+Qji starts, and you can use the following as they are. I have confirmed radio, YouTube Music, cover-art display and similar features on a fresh Xubuntu 24.04 and 26.04.
+
+| Works | Does not work (needs the base Qji app's music library) |
+|---|---|
+| Radio, Qobuz, SoundCloud, YouTube Music, AirPlay, DLNA/UPnP, DSP soundfields (V1-V8), sound-field presets, QjiDSP Control | Playing local music files (choosing by condition, cover-art selection, favorites, etc.) |
+
+If Qji says "The music library (database) has not been created yet. Continue using Qji anyway?", press Enter (Y) to continue. When you start from QjiDSP Control, choose "Yes" in the dialog.
 
 ### 1. Get this repository (the QjiDSP extension)
 
@@ -89,9 +105,10 @@ If you already have `~/qji/` installed, any file that gets overwritten is automa
 
 ### 3. Launch
 
-Double-click the Qji icon on your desktop to launch it.
+Double-click the "**QjiDSP Control**" icon on your desktop to start and operate Qji with buttons ([details](#qjidsp-control-gui)).
+You can still launch it from the Qji icon on your desktop as before.
 
-To launch manually:
+To launch manually from a terminal:
 
 ```bash
 cd ~/qji && python3 qji.py
@@ -111,6 +128,55 @@ Once installed, you don't need to re-download the zip or `git clone` again each 
 This checks this repository's `VERSION` file, and if a newer version is available, downloads it (after confirmation) and re-runs `install_qjidsp.sh` with the latest files. Any existing files that get overwritten are automatically backed up with a timestamp, per the installer's usual behavior. If you're already on the latest version, it just says so and exits.
 
 This is the same approach used by Qji Peak Monitor's update checker.
+
+---
+
+## QjiDSP Control (GUI)
+
+Starting with 2.0.0, a helper app called "**QjiDSP Control**" (`qji_gui.py`) is bundled so you can start and operate Qji with buttons.
+The installer creates a "QjiDSP Control" icon on your desktop. Double-click it to launch.
+
+- The sound is still processed by Qji itself. The control app is a remote that watches Qji's state and sends instructions, so **closing it does not stop playback**.
+- The usual terminal key operations keep working. You can use both together.
+
+### Layout
+
+| Tab | What you can do |
+|---|---|
+| Sources | Random play of all tracks, choose by condition (tempo, composer, performer, conductor, genre, mood), keyword search / multiple conditions / favorites, start Qobuz, AirPlay and DLNA/UPnP |
+| Cover-art selection | Pick albums from a grid of cover art and play them. Reserve several albums to play in a row. Play the folder of the current track |
+| Radio | Choose, play, switch and stop stations; add and delete your own stations |
+| Controls | Next track, stop, back to the menu, filter (the `c` key), re-select the output card (the `X` key), show the cover-art screen again, and more |
+| DSP sound field | Switch venues V1-V8, DSP bypass, sound-field presets (the `e` key) |
+| Save & memory | Save and remember the current settings |
+
+### Starting it
+
+1. Double-click the "QjiDSP Control" icon on the desktop.
+2. At the top, choose the DSP mode, the initial venue (default V8) and the output device, then press "▶ Start Qji".
+3. Once Qji has started, the operation tabs become available.
+
+If there is no icon, start it with:
+
+```bash
+cd ~/qji && python3 qji_gui.py
+```
+
+To redo only the application-menu registration, run `python3 qji_gui.py --install-launcher` (remove it with `--uninstall-launcher`).
+
+### What it needs
+
+`python3-tk` and `Pillow` (for showing cover art). The installer installs them; if they are missing, run:
+
+```bash
+sudo apt install python3-tk
+pip install pillow --break-system-packages
+```
+
+### What is covered
+
+SoundCloud and YouTube Music are not operated from the control app (they are still available from Qji in the terminal as before).
+For Qobuz, you choose tracks in the usual browser page, and use the control app for playback, the venue and similar operations.
 
 ---
 
@@ -332,6 +398,8 @@ SoundCloud playback does not depend on `yt-dlp`, so an out-of-date `yt-dlp` norm
 ```
 ~/qji/
 ├── qji.py                      # main app
+├── qji_gui.py                  # QjiDSP Control (GUI helper app)
+├── sonia_intelligence/         # Sonia Intelligence (genre-adaptive EQ, acoustic spaces, presets)
 ├── usb_noise_guard.py          # USB output digital-noise mitigation
 ├── install_usb_audio_optimize.sh  # one-time setup for USB-Noise-Guard (run once with sudo)
 ├── VERSION                     # installed version (read by update_qjidsp.sh)

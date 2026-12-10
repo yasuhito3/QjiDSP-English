@@ -1165,6 +1165,107 @@ _replay_flag = False
 _kt_stop     = threading.Event()
 _procs: dict = {}
 
+# ── Link to the GUI helper app (qji_gui.py) ─────────────────────────────────────────
+# The GUI API of Qji itself (qji.py) uses these flags and functions through sys.modules['qji_qobuzdsp'].
+# Tracks are still chosen in the browser UI (cover-art view); the GUI only handles playback, sound field and similar controls.
+_gui_active   = False   # True while run() is active (on the Qobuz screen). Also set when entered with [QB] in the terminal
+_gui_state    = None    # The state dict of run() (filter, gain, etc.). The GUI reads the state / changes the filter
+_gui_playing  = False   # True while _play_list is active (a track is playing)
+_gui_leave    = False   # Request from the GUI to "leave Qobuz and return to the main menu". The loop in run() checks it and exits
+_gui_abort    = False   # GUI "Stop / Back to menu": do not continue multi-album / playlist playback either
+_gui_browser_ok = False # Whether the browser UI (qji_qobuz_browser.py) is available
+
+
+def gui_info():
+    """State (dict) for the GUI. None when not on the Qobuz screen."""
+    if not _gui_active:
+        return None
+    st = _gui_state or {}
+    t = (st.get('current_track') or {}) if _gui_playing else {}
+    return {
+        'active': True,
+        'playing': bool(_gui_playing),
+        'title': t.get('title', '') or '',
+        'artist': t.get('artist', '') or '',
+        'album': t.get('album', '') or '',
+        'fmt': (st.get('fmt_name', '') or '') if _gui_playing else '',
+        'filter_preset': st.get('filter_preset', 'musikverein'),
+        'filter_locked': bool(st.get('manual_preset_locked')),
+        'gain_preset': st.get('gain_preset', 'classical'),
+        'gapless': bool(st.get('gapless', False)),
+        'browser': bool(_gui_browser_ok),
+        'browser_url': 'http://localhost:8080',
+        'leaving': bool(_gui_leave),
+    }
+
+
+def gui_set_filter(key: str) -> str:
+    """Same as [c]: sets the filter manually and, if playing, restarts the current track from the beginning.
+    Returns: 'ok' (changed) / 'noop' (same) / 'inactive' (not on the Qobuz screen)"""
+    global _replay_flag
+    st = _gui_state
+    if not _gui_active or st is None:
+        return 'inactive'
+    same = st.get('filter_preset') == key
+    st['filter_preset'] = key
+    st['manual_preset_locked'] = True   # manual choice -> lock automatic detection (same as [c])
+    if same:
+        return 'noop'
+    if _gui_playing:
+        _replay_flag = True
+    return 'ok'
+
+
+def gui_prev() -> bool:
+    """Same as [b]: previous track. False if not playing."""
+    global _prev_flag
+    if not (_gui_active and _gui_playing):
+        return False
+    _prev_flag = True
+    return True
+
+
+def gui_set_gapless(on: bool) -> bool:
+    """Same as [G]: gapless playback ON/OFF (takes effect from the next track change)."""
+    st = _gui_state
+    if not _gui_active or st is None:
+        return False
+    st['gapless'] = bool(on)
+    return True
+
+
+def gui_redraw_cover() -> None:
+    """After a sound-field switch, redraws only the sound-field badge of the cover-art window (feh) (same as after the [1]-[8] keys)."""
+    st = _gui_state
+    if st is None:
+        return
+    try:
+        if _feh_proc and _feh_proc.poll() is None and not _feh_hidden:
+            _feh_show(track_info=st.get('current_track_info'), jacket_path=st.get('current_jacket_path'))
+    except Exception:
+        pass
+
+
+def gui_show_cover() -> str:
+    """Same as [i]: shows again the cover image (desktop display) that was closed with Esc / q.
+    Returns: 'ok' / 'no_cover' (not playing / no image) / 'inactive' (not on the Qobuz screen)"""
+    st = _gui_state
+    if not _gui_active or st is None:
+        return 'inactive'
+    jp = st.get('current_jacket_path')
+    if not _gui_playing or not (jp or _JACKET_TMP.exists()):
+        return 'no_cover'
+    _feh_show(track_info=st.get('current_track_info'), jacket_path=jp)
+    return 'ok'
+
+
+def gui_open_browser() -> bool:
+    """Same as [v]: reopens the browser UI (cover-art view) in a private window."""
+    if not (_gui_active and _gui_browser_ok):
+        return False
+    return bool(_open_incognito_browser('http://localhost:8080'))
+
+
 # ── ギャップレス再生用グローバル ──────────────────────────────────────────
 # 設計:
 #   ffmpeg は通常と同じ -f wav 出力を使う。
@@ -1988,7 +2089,19 @@ def _play_one_gapless(stream_url: str, sample_rate: int,
 def _play_list(client: QobuzClient, tracks: List[dict],
                start: int, build_filter_func, state: dict,
                keep_cover: bool = False):
-    """Play the track list in order. The next track's URL is prefetched in the background.
+    """A thin wrapper around _play_list_impl. Sets _gui_playing only while playing (for the GUI display)."""
+    global _gui_playing
+    _gui_playing = True
+    try:
+        return _play_list_impl(client, tracks, start, build_filter_func, state, keep_cover)
+    finally:
+        _gui_playing = False
+
+
+def _play_list_impl(client: QobuzClient, tracks: List[dict],
+                    start: int, build_filter_func, state: dict,
+                    keep_cover: bool = False):
+    """Plays the track list in order. The URL of the next track is prefetched in the background.
 
     keep_cover=True: do not close the cover-art screen (feh) at the end. When playing several albums / playlists
     in a row, this keeps the desktop from showing at album boundaries.
@@ -2112,6 +2225,8 @@ def _play_list(client: QobuzClient, tracks: List[dict],
     _si_last_tid['tid'] = None   # do not carry [x] adjustments over into a new playlist
 
     while 0 <= i < len(tracks):
+        if _gui_abort:      # GUI "Stop": even if _stop_flag was missed (e.g. while fetching a URL), we stop here
+            break
         t = tracks[i]
         dur = ''
         if t.get('duration'):
@@ -2152,6 +2267,9 @@ def _play_list(client: QobuzClient, tracks: List[dict],
         _field_on_track_start(t, state)
 
         filter_args = _get_filter_args(sample_rate)
+
+        if _gui_abort:      # Stopped from the GUI during preparation (_play_one resets the flag, so check it here)
+            break
 
         # ギャップレスモード: 次曲の先読み情報を構築（URL が先読み済みの場合のみ）
         prebuf_info = None
@@ -2618,6 +2736,10 @@ def _handle_playlist_request(client: QobuzClient, build_filter_func,
 
     try:
         for idx, album_id in enumerate(album_ids, 1):
+            if _gui_abort:
+                print(f'\n  ⏹ Playlist interrupted (GUI)')
+                _update_status(active=False)
+                return
             print(f'\n  [{idx}/{total}] Fetching album info...')
 
             album = client.get_album(album_id)
@@ -2659,6 +2781,11 @@ def _handle_playlist_request(client: QobuzClient, build_filter_func,
             queue_items[idx-1]['done'] = True
             _update_status(queue=queue_items)
             bar.update(idx, queue_items)
+
+            if _gui_abort:      # GUI "Stop": do not play the remaining albums
+                print(f'\n  ⏹ Playlist interrupted (GUI)')
+                _update_status(active=False)
+                return
 
             if result == 'quit':
                 print(f'\n  ⏹ Playlist interrupted')
@@ -2778,6 +2905,8 @@ def _handle_playlist_queue_request(client: QobuzClient, build_filter_func,
 
     try:
         for pl_idx, pl_info in enumerate(playlists, 1):
+            if _gui_abort:
+                break
             pid  = str(pl_info.get('playlist_id', ''))
             name = pl_info.get('name', pid)
 
@@ -2827,6 +2956,10 @@ def _handle_playlist_queue_request(client: QobuzClient, build_filter_func,
             result = _play_list(client, tracks, 0, build_filter_func, state,
                                 keep_cover=(pl_idx < total_pl))
             _restore_terminal()
+
+            if _gui_abort:      # GUI "Stop": do not advance to the next playlist
+                print(f'\n  ⏹ Playlist queue interrupted (GUI)')
+                break
 
             if result == 'quit':
                 if pl_idx < total_pl:
@@ -2909,11 +3042,27 @@ def _handle_browser_request(client: QobuzClient, build_filter_func,
 # エントリーポイント
 # ═══════════════════════════════════════════════════════════════════════════
 
-def run(build_filter_func, gain_preset: str, tinnitus: bool,
-        musikverein: bool, loudness_filter: str, eq_part: str,
-        volume: int, air_layer: bool, echo_mode: str,
-        output_device: str):
+def run(*args, **kwargs):
+    """The only function called from the Q key handler of qji.py (the real work is in _run_impl).
+    Sets _gui_active only while on the Qobuz screen (so the GUI helper app can read the state and ask to stop / leave)."""
+    global _gui_active, _gui_state, _gui_playing, _gui_leave, _gui_abort
+    _gui_leave = _gui_abort = _gui_playing = False
+    _gui_active = True
+    try:
+        return _run_impl(*args, **kwargs)
+    finally:
+        _gui_active = False
+        _gui_state = None
+        _gui_playing = False
+        _gui_leave = False
+
+
+def _run_impl(build_filter_func, gain_preset: str, tinnitus: bool,
+              musikverein: bool, loudness_filter: str, eq_part: str,
+              volume: int, air_layer: bool, echo_mode: str,
+              output_device: str):
     """qji.py の Q キーハンドラから呼び出す唯一の関数"""
+    global _gui_state, _gui_browser_ok, _gui_abort
     # ターミナルが正常状態のうちにベースラインを保存（フリーズ防止の要）
     _capture_baseline_term()
 
@@ -2944,6 +3093,7 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
         'manual_preset_locked': False,  # True = [c]手動選択済 → 自動検出をスキップ
         'gapless':              False,  # True = ギャップレス再生モード ([G] キーで切替)
     }
+    _gui_state = state      # read by the GUI helper app / used to change the filter
 
     config = _load_config()
     if not config.get('auth_token') or not config.get('app_id'):
@@ -2966,6 +3116,7 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
         import qji_qobuz_browser as _browser
         _browser.start_browser_server(open_browser=False)
         _browser_available = True
+        _gui_browser_ok = True
         # ★ j キー・ジャケットモード方式: 入場時に自動でシークレットウィンドウを開く
         _open_incognito_browser('http://localhost:8080')
     except ImportError:
@@ -2975,6 +3126,14 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
     _PING_INTERVAL = 30 * 60  # 30分ごとに自動確認
 
     while True:
+        if _gui_leave:      # GUI "Leave Qobuz and go to the main menu": do the same cleanup as [q] and exit
+            if _browser_available:
+                try:
+                    _browser.send_close_signal()
+                except Exception:
+                    pass
+            _close_incognito_browser()
+            break
         # ── 定期的なトークン有効性確認 ─────────────────────────────────────
         now = time.time()
         _token_ok = True
@@ -3034,10 +3193,15 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
                     pass
                 print('\n  Select (u / f / v / c / q): ', end='', flush=True)
                 while True:
+                    if _gui_leave:      # Request from the GUI to leave (clean up at the top of the loop and exit)
+                        _browser_req_event.set()
+                        ch = '__gui_leave__'
+                        break
                     # ブラウザリクエストが届いたか確認
                     if _browser_req_event.is_set():
                         print()
                         req = _browser_req_result.get('req')
+                        _gui_abort = False      # new playback request: do not carry over the previous GUI stop flag
                         if req:
                             if req.get('type') == 'playlist':
                                 _handle_playlist_request(client, build_filter_func, state, req)
@@ -3067,7 +3231,7 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
                 ch = sys.stdin.readline().strip().lower()
             except Exception:
                 break
-        if ch == '__browser__':
+        if ch in ('__browser__', '__gui_leave__'):
             continue
 
         if ch == 'q':
@@ -3081,10 +3245,12 @@ def run(build_filter_func, gain_preset: str, tinnitus: bool,
             _close_incognito_browser()
             break
         elif ch == 'u':
+            _gui_abort = False
             _url_flow(client, build_filter_func, state)
             _restore_terminal()
             # ★ 再生終了後もQobuzメニューへ留まる（ブラウザは閉じない）
         elif ch == 'f':
+            _gui_abort = False
             _favorites_flow(client, build_filter_func, state)
             _restore_terminal()
             # ★ 再生終了後もQobuzメニューへ留まる（ブラウザは閉じない）

@@ -78,9 +78,10 @@ echo "  2. Install/update Python libraries and yt-dlp[default] (required for You
 echo "  3. Install CamillaDSP"
 echo "  4. Install deno (used to stabilize YouTube Music playback)"
 echo "  5. Set up the virtual sound card (snd-aloop)"
-echo "  6. Place the full Qji app + DSP files (soundfields v1-v8, sound-field presets) into ${QJI_DIR}/"
+echo "  6. Place the full Qji app + DSP files (soundfields v1-v8, sound-field presets), Sonia Intelligence and the QjiDSP Control GUI into ${QJI_DIR}/"
 echo "  7. Update existing files to the DSP-enabled version (old versions are auto-backed up)"
 echo "  8. Set up the USB output digital-noise mitigation (USB-Noise-Guard) (optional, needs root)"
+echo "  9. Create a \"QjiDSP Control\" icon on the desktop"
 echo ""
 read -rp "Continue? [Y/n] " answer
 case "$answer" in
@@ -94,12 +95,12 @@ step "Installing required packages"
 
 if command -v apt >/dev/null 2>&1; then
     sudo apt update
-    sudo apt install -y ffmpeg alsa-utils python3-pip python3-dev wget curl unzip git
+    sudo apt install -y ffmpeg alsa-utils libportaudio2 feh imagemagick sox python3-pip python3-dev python3-tk wget curl unzip git
 elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y ffmpeg alsa-utils python3-pip python3-devel wget curl unzip git
+    sudo dnf install -y ffmpeg alsa-utils portaudio feh ImageMagick sox python3-pip python3-devel python3-tkinter wget curl unzip git
 else
     warn "Unsupported package manager."
-    echo "   Please install ffmpeg, alsa-utils, python3-pip, python3-dev, wget, curl, unzip, and git manually."
+    echo "   Please install ffmpeg, alsa-utils, feh, imagemagick, sox, python3-pip, python3-dev, wget, curl, unzip, and git manually."
 fi
 ok "Base packages confirmed"
 
@@ -118,9 +119,9 @@ if pip install --help 2>/dev/null | grep -q -- "--break-system-packages"; then
     PIP_FLAGS="--break-system-packages"
 fi
 
-pip install $PIP_FLAGS soundfile scipy
+pip install $PIP_FLAGS soundfile scipy mutagen pillow qrcode
 pip install $PIP_FLAGS "git+https://github.com/HEnquist/pycamilladsp.git"
-ok "soundfile / scipy / pycamilladsp installed"
+ok "soundfile / scipy / mutagen / pillow / qrcode / pycamilladsp installed"
 
 # Note: install yt-dlp as "yt-dlp[default]". The [default] extra also installs
 # yt-dlp-ejs, which is needed to solve YouTube's signature challenges. Without
@@ -128,10 +129,20 @@ ok "soundfile / scipy / pycamilladsp installed"
 # and playback fails. (The JavaScript runtime, deno, is installed in Step 4.)
 YTDLP_SPEC="yt-dlp[default]"
 
+# Make the yt-dlp that pip put in ~/.local/bin visible inside this script.
+# (On a fresh OS ~/.local/bin does not exist yet and is not on PATH, so yt-dlp was
+#  wrongly reported as "not found", the script fell through to a system-wide sudo
+#  update, and that collided with the apt-installed certifi and aborted.)
+export PATH="$HOME/.local/bin:$PATH"
+hash -r
+if ! grep -qs 'HOME/.local/bin' "$HOME/.bashrc"; then
+    printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.bashrc"
+fi
+
 # First attempt: user-level update (no sudo)
 if ! pip install -U $PIP_FLAGS "$YTDLP_SPEC"; then
     warn "User-level yt-dlp update failed. Retrying with sudo."
-    sudo pip3 install --upgrade $PIP_FLAGS "$YTDLP_SPEC"
+    sudo pip3 install --upgrade --ignore-installed $PIP_FLAGS "$YTDLP_SPEC"
 fi
 
 # Note: on some machines an older yt-dlp that was installed earlier with sudo
@@ -145,7 +156,7 @@ PATH_YTDLP_VER="$(yt-dlp --version 2>/dev/null || true)"
 if [ -n "$PIP_YTDLP_VER" ] && [ "$PIP_YTDLP_VER" != "$PATH_YTDLP_VER" ]; then
     warn "The yt-dlp on your PATH (${PATH_YTDLP_VER:-not found}) differs from the version installed via pip (${PIP_YTDLP_VER})."
     warn "An older copy may be taking priority, so updating system-wide with sudo."
-    sudo pip3 install --upgrade $PIP_FLAGS "$YTDLP_SPEC"
+    sudo pip3 install --upgrade --ignore-installed $PIP_FLAGS "$YTDLP_SPEC" || warn "System-wide yt-dlp update failed; continuing."
     hash -r
     PIP_YTDLP_VER="$(python3 -c 'import yt_dlp.version as v; print(v.__version__)' 2>/dev/null || true)"
     PATH_YTDLP_VER="$(yt-dlp --version 2>/dev/null || true)"
@@ -336,6 +347,23 @@ backup_and_install "qji_ytmusic_browser.py"
 backup_and_install "usb_noise_guard.py"
 backup_and_install "install_usb_audio_optimize.sh"
 backup_and_install "usb_noise_guard.py"
+backup_and_install "qji_gui.py"
+
+# --- Sonia Intelligence (genre-adaptive EQ, acoustic spaces, presets) ---
+# qji.py loads sonia_intelligence/ from the same folder as itself.
+# Personal learning data (under ~/.config/sonia/) is not touched here.
+if [ -d "$SCRIPT_DIR/sonia_intelligence" ]; then
+    if [ -d "$QJI_DIR/sonia_intelligence" ]; then
+        SI_BACKUP="$QJI_DIR/sonia_intelligence.bak_$(date +%Y%m%d_%H%M%S)"
+        cp -a "$QJI_DIR/sonia_intelligence" "$SI_BACKUP"
+        ok "Backed up the existing sonia_intelligence: $SI_BACKUP"
+    fi
+    mkdir -p "$QJI_DIR/sonia_intelligence"
+    cp "$SCRIPT_DIR"/sonia_intelligence/*.py "$QJI_DIR/sonia_intelligence/"
+    ok "Installed Sonia Intelligence: $QJI_DIR/sonia_intelligence"
+else
+    warn "The sonia_intelligence folder was not found in the package. Genre-adaptive EQ (SI) will be disabled."
+fi
 
 # Stale bytecode cache can prevent changes from taking effect
 if [ -d "$QJI_DIR/__pycache__" ]; then
@@ -496,6 +524,51 @@ else
 fi
 
 # -------------------------------------------------------------
+# Step 8b: "QjiDSP Control" (GUI) desktop icon
+# -------------------------------------------------------------
+step "Creating the \"QjiDSP Control\" (GUI) desktop icon"
+
+if [ -f "$QJI_DIR/qji_gui.py" ]; then
+    GUI_DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null)"
+    [ -z "$GUI_DESKTOP_DIR" ] && GUI_DESKTOP_DIR="$HOME/Desktop"
+    mkdir -p "$GUI_DESKTOP_DIR"
+
+    # Generated with absolute paths, the same way as the main Qji icon and the update-checker icon
+    GUI_DESKTOP_FILE="$GUI_DESKTOP_DIR/QjiDSP Control.desktop"
+    cat > "$GUI_DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=QjiDSP Control
+Name[ja]=QjiDSP コントロール
+Name[en]=QjiDSP Control
+GenericName=QjiDSP Controller
+Comment=Start and operate Qji with buttons (source selection, sound-field switching, filter, volume)
+Exec=python3 "${QJI_DIR}/qji_gui.py"
+Path=${QJI_DIR}
+Icon=multimedia-player
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Qji;QjiDSP;CamillaDSP;control;remote;
+EOF
+    chmod +x "$GUI_DESKTOP_FILE"
+    if command -v gio >/dev/null 2>&1; then
+        gio set "$GUI_DESKTOP_FILE" "metadata::trusted" true >/dev/null 2>&1 || true
+    fi
+    # Also register it in the application menu (continue even if this fails)
+    python3 "$QJI_DIR/qji_gui.py" --install-launcher >/dev/null 2>&1 || true
+    ok "Created the \"QjiDSP Control\" desktop icon"
+
+    python3 -c "import tkinter" >/dev/null 2>&1 \
+        || warn "tkinter was not found. Run: sudo apt install python3-tk (Fedora family: sudo dnf install python3-tkinter)"
+    python3 -c "import PIL" >/dev/null 2>&1 \
+        || warn "Pillow was not found (needed to show cover art). Run: pip install pillow $PIP_FLAGS"
+else
+    warn "qji_gui.py was not found, so the QjiDSP Control icon was not created."
+fi
+
+# -------------------------------------------------------------
 # Step 8: Check the desktop icon
 # -------------------------------------------------------------
 step "Checking the desktop icon"
@@ -504,7 +577,7 @@ DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null)"
 [ -z "$DESKTOP_DIR" ] && DESKTOP_DIR="$HOME/Desktop"
 
 if [ -d "$DESKTOP_DIR" ] && ls "$DESKTOP_DIR"/*.desktop >/dev/null 2>&1; then
-    ok "Your existing Qji desktop icon can be used as-is (launches: ${QJI_DIR}/qji.py)"
+    ok "Desktop icon found (Qji itself launches: ${QJI_DIR}/qji.py)"
 else
     warn "No desktop icon found. Please use the icon created by the main Qji installer."
 fi
@@ -514,7 +587,7 @@ fi
 # -------------------------------------------------------------
 step "Verification"
 
-for pyfile in camilladsp_test/qji_field_ctl.py camilladsp_test/wobble_v7.py camilladsp_test/wobble_v8.py qji.py qji_qobuzdsp.py qji_qobuz_browser.py qji_soundcloud.py qji_soundcloud_browser.py qji_ytmusic.py qji_ytmusic_browser.py usb_noise_guard.py; do
+for pyfile in camilladsp_test/qji_field_ctl.py camilladsp_test/wobble_v7.py camilladsp_test/wobble_v8.py qji.py qji_qobuzdsp.py qji_qobuz_browser.py qji_soundcloud.py qji_soundcloud_browser.py qji_ytmusic.py qji_ytmusic_browser.py usb_noise_guard.py qji_gui.py sonia_intelligence/profile_db.py sonia_intelligence/filter_builder.py sonia_intelligence/acoustic_spaces.py sonia_intelligence/genre_presets.py sonia_intelligence/feedback_interpreter.py; do
     if [ -f "$QJI_DIR/$pyfile" ]; then
         python3 -c "import ast; ast.parse(open('$QJI_DIR/$pyfile').read())" \
             && ok "$pyfile syntax OK" \
@@ -532,6 +605,20 @@ done
 
 python3 -c "import camilladsp; print('  pycamilladsp check OK')" 2>/dev/null || \
     warn "Failed to import pycamilladsp"
+
+# Check that Sonia Intelligence can be loaded (the same way qji.py loads it)
+if python3 - "$QJI_DIR" << 'PYEOF2' 2>/dev/null
+import sys, os
+sys.path.insert(0, os.path.join(sys.argv[1], "sonia_intelligence"))
+from profile_db import SoniaIntelligence
+from filter_builder import build_filter_chain
+from acoustic_spaces import get_space
+PYEOF2
+then
+    ok "Sonia Intelligence loads correctly"
+else
+    warn "Could not load Sonia Intelligence (Qji works without SI. Check $QJI_DIR/sonia_intelligence)"
+fi
 
 # Soundfields v7/v8 move the Aux faders (Volume filters) during playback.
 # With an old CamillaDSP / pycamilladsp, the v7/v8 configs may not load, or the wobble may not move.
@@ -565,9 +652,13 @@ echo -e "${GREEN}${BOLD}========================================================
 echo -e "${GREEN}${BOLD}  🎉 QjiDSP installation complete!${RESET}"
 echo -e "${GREEN}${BOLD}============================================================${RESET}"
 echo ""
+if [ ! -f "$HOME/music_mood_db.json" ]; then
+    warn "The music library (database) has not been created yet. Radio, Qobuz, AirPlay and DLNA work as they are."
+    warn "To play local music files, run \"Build Music Library\" from the main Qji installation."
+fi
 echo "  How to launch:"
-echo "    Use your existing Qji desktop icon as-is."
-echo "    (Manual launch: cd ${QJI_DIR} && python3 qji.py)"
+echo "    Double-click the \"QjiDSP Control\" icon on the desktop to start and operate Qji with buttons."
+echo "    (You can still use the Qji icon, or the terminal: cd ${QJI_DIR} && python3 qji.py)"
 echo ""
 echo "  After launching, select \"Loopback\" as the output device to"
 echo "  choose from eight 3D spatial audio modes (v1-v8):"

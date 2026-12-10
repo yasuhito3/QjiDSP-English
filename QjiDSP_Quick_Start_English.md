@@ -14,7 +14,9 @@ You do not need to understand all of its features to get started.
 
 ## 1. Start QjiDSP
 
-After installation, start QjiDSP from double-click the desktop icon "Qji奏在" or from its directory:
+After installation, double-click the "**QjiDSP Control**" icon that was created on your desktop. You can start Qji, choose a source and switch the sound field with buttons.
+
+As before, you can also start it by double-clicking the desktop icon "Qji奏在", or from its directory:
 
 ```bash
 cd ~/qji

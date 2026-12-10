@@ -37,8 +37,7 @@ DEFAULT_LOUD = True
 RULES_ENABLED = True    # automatic selection from the title etc. (only for tracks with no memory)
 
 # ★ Whether the wobble side (reverb / wobble / volume-link) reads this control file.
-#   False: [e] handles only instrument EQ, SI EQ and track/album memory (for the static wobble).
-#   (v7/v8 use a wobble that reads the control file, so the current default is True)
+#   False: [e] handles only instrument EQ, SI EQ and track/album memory (static v7).
 #          [w][n][f][l] and the reverb / wobble / volume-link display are not shown.
 #   True : combined with a reactive wobble that reads read_ctl() (v7/v8 use this).
 WOBBLE_LINK = True
@@ -406,13 +405,16 @@ RULES = [
 ]
 
 
-# -- Per-sound-field default (only for tracks with neither memory nor a title rule) ---
-# (DSP sound-field number, filter preset name, scene key, level 1-3)
-#   Only when the sound field is V7 or V8 and the filter is musikverein (chosen with [c], auto genre detection or a saved profile all count),
-#   "Violin, beautifully - weak" becomes the default. Nothing is applied for other sound fields.
+# ── Per-venue defaults (applies only to tracks with no memory and no title rule) ───────────────────────
+# (DSP venue number, filter preset name, scene key, level 1-3)
+#   On V7/V8 with the musikverein filter (chosen with [c], genre auto-detected, or from a saved profile),
+#   the default is "violin, beautiful (light)"; with the jazz filter it is "jazz bass (pizzicato), beautiful (light)".
+#   Other venues / filters get no default.
 CONTEXT_DEFAULTS = [
     ('7', 'musikverein', 'v', 1),
     ('8', 'musikverein', 'v', 1),
+    ('7', 'jazz', 'j', 1),
+    ('8', 'jazz', 'j', 1),
 ]
 
 
@@ -532,6 +534,55 @@ MEM_GUIDE = ("💾 Store the current settings: [1]This track  [2]Whole album\n"
              "   Clear a memory: [3]This track  [4]Whole album")
 
 
+def memory_status():
+    """For the GUI helper app: whether the current track / album has a remembered sound-field preset.
+    can_save=False unless a local track is playing."""
+    path = _cur.get('path')
+    if not path:
+        return {'can_save': False, 'track': False, 'album': False, 'album_name': '', 'title': ''}
+    d = _load_prefs() or _empty_prefs()
+    return {'can_save': True, 'track': path in d['tracks'], 'album': _cur['album_key'] in d['albums'],
+            'album_name': _cur['album_name'], 'title': _cur['title']}
+
+
+def memory_op(op, say=print, mark_saved=True):
+    """Does the same as items 1-4 of the [e]->[m] menu without key input (shared by the keyboard and the GUI helper app).
+    op: 'save_track' (remember for this track) / 'save_album' (remember for the whole album) /
+        'forget_track' (forget this track) / 'forget_album' (forget the whole album)
+    Returns: 'saved' / 'forgotten' / 'none' (no such memory) / 'failed' / 'no_track' / 'invalid'
+    With mark_saved=False, the flag qji uses to "return to the cover-art view" (consume_saved) is not set (for the GUI)."""
+    if not _cur['path']:
+        say("   ⚠️ No track to store a memory for (only while a local track is playing)")
+        return 'no_track'
+    if op not in ('save_track', 'save_album', 'forget_track', 'forget_album'):
+        return 'invalid'
+    d = _prefs_for_write()
+    if op in ('save_track', 'save_album'):
+        table, key = ('tracks', _cur['path']) if op == 'save_track' else ('albums', _cur['album_key'])
+        d[table][key] = _current_record()
+        ok = _save_prefs(d)
+        if ok:
+            _state['source'] = 'track' if op == 'save_track' else 'album'
+            _state['reason'] = ''
+            what = 'this track' if op == 'save_track' else f"the album \"{_cur['album_name']}\""
+            if mark_saved:
+                _cur['saved'] = True
+            say(f"   💾 Stored for {what}: {_derive()['label']}")
+            return 'saved'
+        say("   ⚠️ Failed to save the memory")
+        return 'failed'
+    table, key = ('tracks', _cur['path']) if op == 'forget_track' else ('albums', _cur['album_key'])
+    if d[table].pop(key, None) is None:
+        say("   (there is no such memory)")
+        return 'none'
+    if _save_prefs(d):
+        _state['source'] = 'manual'
+        say("   🗑 Memory cleared (from next time the automatic rules / default apply)")
+        return 'forgotten'
+    say("   ⚠️ Failed to update the memory")
+    return 'failed'
+
+
 def _memory_menu(say, timeout):
     if not _cur['path']:
         say("   ⚠️ No track to store a memory for (only while a local track is playing)")
@@ -541,28 +592,73 @@ def _memory_menu(say, timeout):
     if sub not in ('1', '2', '3', '4'):
         say("   (cancelled)" if sub is None else "   (no match)")
         return
-    d = _prefs_for_write()
-    if sub in ('1', '2'):
-        table, key = ('tracks', _cur['path']) if sub == '1' else ('albums', _cur['album_key'])
-        d[table][key] = _current_record()
-        ok = _save_prefs(d)
-        if ok:
-            _state['source'] = 'track' if sub == '1' else 'album'
-            _state['reason'] = ''
-            what = 'this track' if sub == '1' else f"the album \"{_cur['album_name']}\""
-            _cur['saved'] = True
-            say(f"   💾 Stored for {what}: {_derive()['label']}")
-        else:
-            say("   ⚠️ Failed to save the memory")
-    else:
-        table, key = ('tracks', _cur['path']) if sub == '3' else ('albums', _cur['album_key'])
-        if d[table].pop(key, None) is None:
-            say("   (there is no such memory)")
-        elif _save_prefs(d):
-            _state['source'] = 'manual'
-            say("   🗑 Memory cleared (from next time the automatic rules / default apply)")
-        else:
-            say("   ⚠️ Failed to update the memory")
+    memory_op({'1': 'save_track', '2': 'save_album', '3': 'forget_track', '4': 'forget_album'}[sub], say)
+
+
+# ── For playback without tracks (AirPlay etc.) ───────────────────────────────────────
+# AirPlay has no "track", so the track / album memory of [e]->[m] cannot be used. Instead, with [m] on the qji.py side,
+# the current sound-field preset values are taken with snapshot(), saved under a name, and restored with apply_snapshot().
+def detach_track(reset=True):
+    """When entering playback without tracks: detach from the previous local track (so nothing is wrongly remembered for that track).
+    With reset=True the sound-field preset is also returned to its default state (wobble and volume-link ON)."""
+    _cur.update(path=None, title='', album_key=None, album_name='', saved=False)
+    _si_override.update(path=None, eq=None)
+    if reset:
+        _reset_state()
+    try:
+        publish()
+    except Exception:
+        pass
+
+
+def clear_si_override():
+    """Detaches the "fixed SI EQ values" that the [x] menu tied to the previous local track."""
+    _si_override.update(path=None, eq=None)
+
+
+def current_label():
+    """Display name of the current sound-field preset (e.g. 'Violin, beautiful (light) + wobble + volume-link')"""
+    return _derive()['label']
+
+
+def snapshot():
+    """Returns the state of the current sound-field preset as a dict (for saving)."""
+    return {'scene': _state['scene'], 'level': _state['level'],
+            'flutter': bool(_state['flutter']), 'loud': bool(_state['loud']),
+            'si_off': bool(_state.get('si_off'))}
+
+
+def snapshot_label(rec):
+    """Display name of a snapshot() dict."""
+    rec = rec if isinstance(rec, dict) else {}
+    labels = []
+    sc = SCENES.get(rec.get('scene'))
+    if sc:
+        lv = rec.get('level', 1)
+        lv = lv if isinstance(lv, int) and 1 <= lv <= len(_levels_for(rec.get('scene'))) else 1
+        labels.append(f"{sc['label']}({LEVEL_NAMES[lv - 1]})")
+    if WOBBLE_LINK and rec.get('flutter'):
+        labels.append('Wobble')
+    if WOBBLE_LINK and rec.get('loud'):
+        labels.append('Volume-link')
+    if rec.get('si_off'):
+        labels.append('No SI EQ')
+    return ' + '.join(labels) if labels else 'Normal'
+
+
+def apply_snapshot(rec, source='manual'):
+    """Restores the state saved with snapshot() and applies it to the wobble (the instrument EQ part takes effect from the filter rebuild)."""
+    rec = rec if isinstance(rec, dict) else {}
+    sc = rec.get('scene')
+    sc = sc if sc in SCENES else None
+    lv = rec.get('level', 1)
+    lv = lv if isinstance(lv, int) and 1 <= lv <= len(_levels_for(sc) if sc else LEVELS) else 1
+    _state.update(scene=sc, level=lv,
+                  flutter=bool(rec.get('flutter', DEFAULT_FLUTTER)),
+                  loud=bool(rec.get('loud', DEFAULT_LOUD)),
+                  si_off=bool(rec.get('si_off', False)),
+                  source=source, reason='')
+    return publish()
 
 
 # -- Key handling (two stages): [e] -> w/n/v/o/f/l/r ----------------------------------
@@ -616,7 +712,7 @@ def status_lines(si=None):
     L.append("   Memory           : " + (', '.join(have) + ' (stored)' if have else 'none'))
     if src == 'manual':
         L.append("   * Unsaved: on the next track the memory / automatic rules / default apply again. To keep it: [e]->[m]")
-    L.append("   * Instrument EQ takes effect from the next track or an [r] reload" + (" / reverb and wobble apply to V7 / V8 only" if WOBBLE_LINK else ""))
+    L.append("   * Instrument EQ takes effect from the next track or an [r] reload" + (" / reverb and wobble: V7/V8 only" if WOBBLE_LINK else ""))
     return L
 
 

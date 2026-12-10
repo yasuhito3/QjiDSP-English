@@ -8,9 +8,15 @@ scipy            # signal processing
 yt-dlp           # YouTube Music playback (required)
 ytmusicapi       # YouTube Music library access (optional, recommended)
 requests         # HTTP communication for Qobuz / SoundCloud / YouTube Music
+numpy            # software gain (volume adjustment)
+pillow           # cover-art compositing / the QjiDSP Control display
+qrcode           # QR code for the Now Playing mirror connection
 
 # CamillaDSP's Python bindings (not on PyPI, installed via git):
 # pip install git+https://github.com/HEnquist/pycamilladsp.git --break-system-packages
+
+# QjiDSP Control (qji_gui.py) also needs the OS package python3-tk:
+#   sudo apt install python3-tk
 
 # The following are only needed for the optional voice control feature.
 # Skip them if you don't use it:

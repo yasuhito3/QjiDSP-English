@@ -21,6 +21,10 @@ inferred from the filename and hasn't been confirmed by comparing the actual wav
 > Since the source is inferred rather than confirmed, comparing the waveforms directly, or checking with
 > Voxengo directly, is recommended if you want certainty.
 
+### `sonia_intelligence/` (Sonia Intelligence)
+
+The author's own code for genre-adaptive EQ, acoustic spaces and presets. It is under the same MIT license as the rest of this repository.
+
 ## Dependency licenses (for reference)
 
 External libraries installed via pip etc. are governed by their own licenses. This repository's code only
@@ -35,6 +39,10 @@ External libraries installed via pip etc. are governed by their own licenses. Th
 | ytmusicapi | MIT |
 | Vosk | Apache-2.0 |
 | deno | MIT |
+| Pillow | HPND (MIT-CMU style) |
+| numpy | BSD-3-Clause |
+| qrcode | BSD |
+| tkinter (Python standard / python3-tk) | Python Software Foundation License |
 | shairport-sync | multiple licenses (see the upstream repository for details) |
 
 > `mutagen` is GPLv2+, but its source code is not bundled here — it's installed separately via pip.
