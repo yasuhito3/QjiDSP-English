@@ -91,13 +91,43 @@ def pid_alive(pid):
     return True
 
 
+def _proc_cmdline(pid):
+    """プロセスの起動コマンド(小文字)。Linux の /proc で調べる。調べられない環境(macOS など)では None。
+    終了済みで後始末待ちのプロセス(ゾンビ)は、起動コマンドが空になる。"""
+    if not os.path.isdir('/proc'):
+        return None
+    try:
+        with open(f'/proc/{int(pid)}/cmdline', 'rb') as f:
+            return f.read().replace(b'\0', b' ').decode('utf-8', 'replace').lower()
+    except FileNotFoundError:
+        return ''
+    except Exception:
+        return None
+
+
+def pid_is_qji(pid):
+    """その番号のプロセスが、Qji 本体に見えるか。Qji が異常終了(強制終了・端末を閉じた・停電など)すると接続情報(gui.json)が残り、
+    その番号が別のプログラムに使い回されることがある。番号が生きているだけでは「Qji が動いている」とは言えない。
+    Linux では、プロセスの起動コマンドに qji を含むか(このコントローラー自身 qji_gui は除く)を見る。
+    調べられない環境(macOS など)では、従来どおり、生きていれば True。
+    ※ 接続そのものには使わない(接続は、実際に応答するかで決まる)。「起動しているか」の最後の判断にだけ使う。"""
+    if not pid_alive(pid):
+        return False
+    cmd = _proc_cmdline(pid)
+    if cmd is None:
+        return True
+    return bool(cmd.strip()) and 'qji' in cmd and 'qji_gui' not in cmd
+
+
 def read_info():
-    """Reads ~/.qji/gui.json. Returns None if the file is missing / corrupt / the process that wrote it is gone"""
+    """~/.qji/gui.json を読む。ファイルが無い/壊れている/書いたプロセスが既にいない(終了済みのゾンビを含む)場合は None"""
     try:
         with open(INFO_PATH, 'r', encoding='utf-8') as f:
             d = json.load(f)
         if not pid_alive(d.get('pid')):
             return None
+        if _proc_cmdline(d.get('pid')) == '':
+            return None                  # 終了済みで後始末待ち(ゾンビ)。もう動いていない
         return d
     except Exception:
         return None
@@ -563,10 +593,12 @@ class App:
             cv.configure(scrollregion=(0, 0, 1, h))
             # 画面の高さから、見出し・タブ・状態表示・タスクバーなどの分を引いた範囲まで、ウィンドウを伸ばす
             cv.configure(height=min(h, max(280, cv.winfo_screenheight() - 330)))
+            # 内容が後から伸びて、見える範囲がすでに上限のときは、見える範囲の大きさが変わらず on_cv が呼ばれない。
+            # (予約が増えて説明文の行が増えたときなど)スクロールバーが出ないまま下が切れてしまうので、ここでも見直す
+            cv.after_idle(update_sb)
 
-        def on_cv(e):
-            cv.itemconfigure(win, width=e.width)
-            need = inner.winfo_reqheight() > e.height + 1
+        def update_sb():
+            need = inner.winfo_reqheight() > cv.winfo_height() + 1
             if need and not shown[0]:
                 sb.pack(side='right', fill='y', before=cv)
                 shown[0] = True
@@ -574,6 +606,10 @@ class App:
                 sb.pack_forget()
                 shown[0] = False
                 cv.yview_moveto(0)
+
+        def on_cv(e):
+            cv.itemconfigure(win, width=e.width)
+            update_sb()
         inner.bind('<Configure>', on_inner)
         cv.bind('<Configure>', on_cv)
         cv._qji_need_scroll = lambda: shown[0]
@@ -598,8 +634,12 @@ class App:
         def walk(w):
             if isinstance(w, (tk.Listbox, tk.Text, tk.Scale, ttk.Scale)):
                 return
-            for ev in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
-                w.bind(ev, wheel, add='+')
+            if isinstance(w, tk.Canvas) and w is not cv:
+                return                           # ジャケット一覧など、自分でホイールを使う Canvas
+            if not getattr(w, '_qji_wheel', False):
+                for ev in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+                    w.bind(ev, wheel, add='+')
+                w._qji_wheel = True
             for c in w.winfo_children():
                 walk(c)
         walk(cv)
@@ -618,7 +658,7 @@ class App:
         self.conn_lbl.pack(side='right')
         self.topmost_chk = tk.Checkbutton(head, text='📌 Always on top', variable=self.topmost_var, command=self._toggle_topmost,
                                           bg=BG, fg=SUB, selectcolor=BTN, activebackground=BG, activeforeground=FG,
-                                          highlightthickness=0, bd=0, cursor='hand2', font=('TkDefaultFont', 10))
+                                          highlightthickness=0, bd=0, cursor='hand2', takefocus=0, font=('TkDefaultFont', 10))
         self.topmost_chk.pack(side='right', padx=(0, 14))
         # Qjiを終了する(接続中だけ表示)。終了してもこのアプリは開いたまま、「① 起動」からまた始められる
         self.quit_btn = self._button(head, '■ Quit Qji', self.on_quit_qji, pady=2)
@@ -686,9 +726,11 @@ class App:
             _p = tk.Frame(self.nb, bg=BG)
             self.nb.add(_p, text=_t)
             self._pg.append(_p)
-        self._build_sources(self._pg[0])
-        self._build_jacket(self._pg[1])
-        self._build_radio(self._pg[2])
+        # 内容が画面に収まらないとき(小さい画面)に、下のボタンまでスクロールで届くよう、各タブをスクロールできるページにする。
+        # 収まるときは、これまでどおり全部が見えて、スクロールバーは出ない
+        self._build_sources(self._scroll_page(self._pg[0]))
+        self._build_jacket(self._scroll_page(self._pg[1]))
+        self._build_radio(self._scroll_page(self._pg[2]))
         self.ctl_frame = self._frame('Controls', self._scroll_page(self._pg[3]))   # 項目が多いので、画面に収まらないときはスクロールできる
         cf = self.ctl_frame
         top = tk.Frame(cf, bg=PANEL)
@@ -793,7 +835,7 @@ class App:
         self._bind_page_wheel(self._pg[3])      # マウスホイールで、このページを上下にスクロール
 
         # ---- ③ DSP音場調整([e]) ----
-        self.field_frame = self._frame('DSP sound field ([e])', self._pg[4])
+        self.field_frame = self._frame('DSP sound field ([e])', self._scroll_page(self._pg[4]))
         ff = self.field_frame
         self.field_head = self._label(ff, '', size=11, bold=True, anchor='w', justify='left', wraplength=520)
         self.field_head.pack(fill='x')
@@ -832,7 +874,7 @@ class App:
         self.field_note.pack(fill='x')
 
         # ---- ④ 保存と記憶 ----
-        self.save_frame = self._frame('Save & memory', self._pg[5])
+        self.save_frame = self._frame('Save & memory', self._scroll_page(self._pg[5]))
         sf = self.save_frame
         self._label(sf, 'Track profile ([s])', size=11, bold=True, anchor='w').pack(fill='x')
         prow = tk.Frame(sf, bg=PANEL)
@@ -886,6 +928,8 @@ class App:
         self.status_lbl = self._label(self.root, '', bg=BG, fg=SUB, size=10, anchor='w', justify='left',
                                       wraplength=540)
         self.status_lbl.pack(fill='x', padx=14, pady=(0, 10))
+        for _i in (0, 1, 2, 4, 5):             # ほかのタブも、ホイールでページをスクロール(すべての部品を作り終えてから)
+            self._bind_page_wheel(self._pg[_i])
         self.apply_state(None)
 
     # ---------- 起動まわり ----------
@@ -994,9 +1038,29 @@ class App:
             self._load_dacs_async()
 
     def on_launch(self):
-        if self.connected or read_info():
+        if self.connected:
             messagebox.showinfo(APP_TITLE, 'Qji is already running.')
             return
+        info = read_info()
+        if info:
+            # 接続情報が残っていて、その番号のプロセスが生きている。本当に Qji が応答するかを確かめる(残っているだけなら、起動してよい)
+            try:
+                QjiClient(info).request('GET', '/api/state', timeout=2)
+                alive = True
+            except Exception:
+                alive = False
+            if alive:
+                messagebox.showinfo(APP_TITLE, 'Qji is already running.\n(It may take a few seconds to connect.)')
+                return
+            if not pid_is_qji(info.get('pid')):
+                pass      # 応答がなく、その番号は Qji ではない別のプログラム: 接続情報が残っていただけ。そのまま起動する
+            elif time.time() < self.launching_until or time.time() - float(info.get('started') or 0) < 90:
+                messagebox.showinfo(APP_TITLE, 'Qji is starting. Please wait until the terminal display has progressed.')
+                return
+            elif not messagebox.askyesno(APP_TITLE, f"A process that looks like Qji (PID {info.get('pid')}) is still there, but it is not responding.\n"
+                                                    'If Qji is shown in a terminal, quit it with [q] or similar.\n\n'
+                                                    'Start a new Qji anyway? (The remaining process will not be terminated.)'):
+                return
         mode = self.mode_var.get()
         venue = self.venue_cb.current() + 1
         dac = None
@@ -2768,6 +2832,7 @@ class App:
                 b2 = self._button(self.src_box, '🔀  Shuffle again (pick again from all tracks and play from the start)', lambda: self.on_source('random_all'))
                 b2.pack(fill='x', padx=3, pady=(0, 3))
                 self.src_btns['random_all_reshuffle'] = b2
+        self._bind_page_wheel(self._pg[0])
 
     def _refresh_sources(self):
         st = self.state or {}
