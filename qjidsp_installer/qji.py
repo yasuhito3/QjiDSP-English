@@ -16004,6 +16004,11 @@ def play_tracks_gapless(tracks, start_index=0):
                 _gapless_restart_index = max(0, gapless_current_index - 1)
                 return _gapless_restart_index
 
+            # ギャップレス中の[f]・音声コマンドのモード切替: 止めて呼び出し側に任せる
+            if mode_change_requested:
+                _gl_halt()
+                return gapless_current_index
+
             if replay_requested:
                 # [r]・[w]・[e]の再読込・[s]保存後などの「いまの曲を頭から」。フィルター等を作り直して同じ曲から再開する
                 replay_requested = False
@@ -16133,6 +16138,26 @@ def _kb_session_teardown(kb_thread, saved_term):
         _kb_thread_ref = None
 
 
+def _play_gapless_list(tracks):
+    """tracks を先頭からギャップレス再生する(次へ・前へ・再読込は、その曲から再開)。
+    戻り値: 'done'=最後まで再生 / 'mode'=再生中にモード切替の要求 / 'stopped'=停止・異常終了"""
+    global _gapless_restart_index
+    start = 0
+    while True:
+        _gapless_restart_index = None
+        last_index = play_tracks_gapless(tracks, start_index=start)
+        if stop_playback:
+            break
+        if mode_change_requested:
+            return 'mode'
+        if _gapless_restart_index is None:
+            break
+        if _gapless_restart_index >= len(tracks):    # 最後の曲で次へ → 全曲再生の扱い
+            return 'done'
+        start = max(0, _gapless_restart_index)
+    return 'done' if last_index >= len(tracks) else 'stopped'
+
+
 def play_music_with_mode_switching(initial_playlist):
     """Music playback (supports switching to folder mode). A wrapper that sets the "local playback in progress" flag for the GUI helper app."""
     global _gui_play_session
@@ -16205,21 +16230,16 @@ def _play_music_with_mode_switching_impl(initial_playlist):
     if folder_mode_start and gapless_mode_enabled:
         print("\n🎵 Starting gapless playback mode")
         try:
-            _gl_start = 0
-            last_index = 0
             while True:
-                _gapless_restart_index = None
-                last_index = play_tracks_gapless(initial_playlist, start_index=_gl_start)
-                # スキップ[n]・戻る[b]・再読込[r]などは、続きの曲から再開する(以前は、その場でメニューに戻っていた)
-                if _gapless_restart_index is not None and not stop_playback:
-                    if _gapless_restart_index >= len(initial_playlist):
-                        last_index = len(initial_playlist)    # 最後の曲で次へ → 通常再生と同じく、全曲再生の扱い
-                        break
-                    _gl_start = max(0, _gapless_restart_index)
-                    continue
-                break
-            if last_index >= len(initial_playlist):    # 全曲を最後まで再生した(停止では、これより小さい値が返る)
-                print(f"\n✅ Gapless playback complete ({last_index} tracks)")
+                result = _play_gapless_list(initial_playlist)
+                if result != 'mode':
+                    break
+                # アルバム再生中の[f]は、そのフォルダーを先頭から(通常再生と同じ)
+                mode_change_requested = False
+                if current_playback_mode == 'folder' and current_folder_tracks:
+                    initial_playlist = current_folder_tracks.copy()
+            if result == 'done':
+                print(f"\n✅ Gapless playback complete ({len(initial_playlist)} tracks)")
                 _gui_play_natural_end = True
             else:
                 print("\n⏹ Gapless playback finished")
@@ -16278,6 +16298,24 @@ def _play_music_with_mode_switching_impl(initial_playlist):
                     _gui_play_natural_end = True
                     stop_playback = True
                     break
+
+            # ★ [f]/GUIで切り替えたフォルダー再生も、ギャップレスがONならギャップレスで再生する
+            if current_playback_mode == 'folder' and not folder_mode_start and gapless_mode_enabled:
+                result = _play_gapless_list(current_folder_tracks.copy())
+                if stop_playback:
+                    break
+                if result == 'mode':
+                    mode_change_requested = False
+                    if current_playback_mode != 'folder':
+                        folder_return_index = None
+                    current_track_index = 0
+                    continue
+                current_playback_mode = 'tempo'
+                current_folder_tracks = []
+                current_track_index = folder_return_index if (folder_return_index is not None and 0 <= folder_return_index < len(base_playlist)) else 0
+                folder_return_index = None
+                print("📁 Folder playback finished, returning to the original playlist (resuming from the start of the interrupted track)")
+                continue
 
             track = playlist[current_track_index]
 
