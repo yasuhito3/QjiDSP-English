@@ -17,6 +17,12 @@ qji_*_favorites.json
 qji_*_playlists.json
 qji_*_auth.json
 
+# Never publish Last.fm API keys or other personal settings (only *.example templates)
+qji_lastfm.json
+**/qji_lastfm.json
+music_api_cache.json
+!*.example
+
 # Install-time log
 qjidsp_install_debug.log
 

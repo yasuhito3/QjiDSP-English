@@ -454,6 +454,13 @@ if [ -f "$SCRIPT_DIR/update_qjidsp.sh" ]; then
     chmod +x "$QJI_DIR/update_qjidsp.sh"
 fi
 
+# --- Place the Last.fm API key template ---
+# Create your real key file yourself at ~/.config/qji_lastfm.json (the installer never creates or edits it)
+if [ -f "$SCRIPT_DIR/config_examples/qji_lastfm.json.example" ]; then
+    mkdir -p "$QJI_DIR/config_examples"
+    cp "$SCRIPT_DIR/config_examples/qji_lastfm.json.example" "$QJI_DIR/config_examples/"
+fi
+
 # --- Create a "QjiDSP Update Checker" desktop icon ---
 # Just like the main Qji launcher icon, generate a .desktop file with
 # the absolute path baked in, directly on the user's Desktop. Shipping

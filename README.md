@@ -219,6 +219,23 @@ Press `e`, then press the next key (within a few seconds, or it is cancelled).
 
 ## Optional setup
 
+### Last.fm (optional — better mood detection when building the library)
+
+When you build the music library, a Last.fm API key improves mood detection. Library building works without one; detection is just less accurate.
+
+1. Get a key (32 hex characters) at https://www.last.fm/api/account/create
+2. Save it on your own computer only:
+
+```bash
+mkdir -p ~/.config
+echo '{"api_key": "YOUR_KEY_HERE"}' > ~/.config/qji_lastfm.json
+chmod 600 ~/.config/qji_lastfm.json
+```
+
+A template is provided at `~/qji/config_examples/qji_lastfm.json.example`.
+
+> ⚠️ **Never put your API key in source code or publish it on GitHub.** Keep it only in `~/.config/qji_lastfm.json`. If it was ever exposed, create a new API account at https://www.last.fm/api/account/create, switch to the new key, and stop using the old one (if https://www.last.fm/api/accounts offers a way to delete the old account, use it).
+
 ### YouTube Music (library access)
 
 Set up browser authentication only if you want access to your liked songs and library.
@@ -410,6 +427,8 @@ SoundCloud playback does not depend on `yt-dlp`, so an out-of-date `yt-dlp` norm
 ├── qji_soundcloud_browser.py   # SoundCloud browser UI
 ├── qji_ytmusic.py              # YouTube Music module
 ├── qji_ytmusic_browser.py      # YouTube Music browser UI
+├── config_examples/
+│   └── qji_lastfm.json.example # Last.fm API key template (real key goes in ~/.config/)
 ├── camilladsp_test/
 │   ├── spatial_final.yml       # currently active DSP config (generated at startup)
 │   ├── wobble_v1-v5.py         # wobble LFO scripts

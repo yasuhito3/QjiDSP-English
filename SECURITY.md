@@ -66,6 +66,7 @@ Only the latest release. If you are on an older version, please update.
 - **Do not run QjiDSP as root.** Administrator rights are needed only when running the installer.
 - **Download only from the official repository.**
 - **Credentials:** tokens for services such as Qobuz are stored in a config file under `~/.config/` (readable only by you). Do not show it to anyone. If it may have leaked, change your password or reissue the token.
+- **Last.fm API key:** keep it only in `~/.config/qji_lastfm.json`. Never write it into source code or publish it on GitHub. If it was exposed, create a new API account at https://www.last.fm/api/account/create, switch to the new key, and stop using the old one (if https://www.last.fm/api/accounts offers a way to delete the old account, use it).
 
 ### Disclaimer
 
